@@ -378,6 +378,7 @@ module.exports = class DriveBridgePlugin extends Plugin {
   }
 
   markLocalDirty(path) {
+    if (isExternalFilePath(path)) return;
     const normalized = normalizeVaultFolderPath(path);
     if (!normalized || this.isExcluded(normalized)) {
       return;
@@ -1256,6 +1257,9 @@ module.exports = class DriveBridgePlugin extends Plugin {
   }
 
   planPath(path, context) {
+    if (isExternalFilePath(path)) {
+      return { path, action: "skip", reason: "external file path requires manual review; no sync or deletion" };
+    }
     if (this.isExcluded(path)) {
       return { path, action: "skip", reason: "excluded" };
     }
@@ -1489,6 +1493,9 @@ module.exports = class DriveBridgePlugin extends Plugin {
     const passiveEntries = plan.entries.filter((entry) => entry.action === "skip" || entry.action === "adopt");
     for (const entry of passiveEntries) {
       if (entry.action === "skip") {
+        if (isExternalFilePath(entry.path)) {
+          await this.pushBoundedSyncDetail(skippedSafe, "skippedSafe", this.skipRecord(entry, new Error(entry.reason)));
+        }
         if (entry.reason === "missing on both sides") {
           delete nextSnapshot[entry.path];
         }
@@ -1504,7 +1511,7 @@ module.exports = class DriveBridgePlugin extends Plugin {
     let networkErrorCount = 0;
     let notifiableErrorCount = 0;
     let skippedChangedCount = 0;
-    let skippedSafeCount = 0;
+    let skippedSafeCount = passiveEntries.filter((entry) => entry.action === "skip" && isExternalFilePath(entry.path)).length;
     let batchFiles = 0;
     let batchBytes = 0;
     let currentStage = -1;
@@ -1845,6 +1852,9 @@ module.exports = class DriveBridgePlugin extends Plugin {
 
   async executeEntry(entry, context, nextSnapshot, stats, remoteDeleted, remoteMutations, reviewItems, runId = "") {
     const path = entry.path;
+    if (isExternalFilePath(path) || isExternalFilePath(entry.fromPath)) {
+      throw new Error("External file path cannot be synced; manual review required.");
+    }
     const localItem = context.local[path];
     const remoteItem = context.remote[path];
     if (entry.action === "skip") {
@@ -2205,12 +2215,12 @@ module.exports = class DriveBridgePlugin extends Plugin {
       if (this.syncMetrics) this.syncMetrics.localDirtyScans++;
       const incremental = {};
       for (const [path, value] of Object.entries(snapshot || {})) {
-        if (value && value.local && !this.isExcluded(path)) {
+        if (value && value.local && !isExternalFilePath(path) && !this.isExcluded(path)) {
           incremental[path] = Object.assign({ path }, value.local);
         }
       }
       for (const path of Object.keys(dirtyVersions)) {
-        if (this.isExcluded(path)) {
+        if (isExternalFilePath(path) || this.isExcluded(path)) {
           delete incremental[path];
           continue;
         }
@@ -2238,7 +2248,7 @@ module.exports = class DriveBridgePlugin extends Plugin {
     const result = {};
     if (this.syncMetrics) this.syncMetrics.localFullScans++;
     for (const file of this.app.vault.getFiles()) {
-      if (!this.isExcluded(file.path)) {
+      if (!isExternalFilePath(file.path) && !this.isExcluded(file.path)) {
         const previousLocal = snapshot[file.path] && snapshot[file.path].local;
         result[file.path] = await this.localInfo(file, previousLocal);
       }
@@ -2259,13 +2269,13 @@ module.exports = class DriveBridgePlugin extends Plugin {
     }
     const listing = await this.app.vault.adapter.list(folderPath);
     for (const filePath of listing.files || []) {
-      if (!this.isExcluded(filePath)) {
+      if (!isExternalFilePath(filePath) && !this.isExcluded(filePath)) {
         const previousLocal = snapshot[filePath] && snapshot[filePath].local;
         result[filePath] = await this.localInfoByPath(filePath, previousLocal);
       }
     }
     for (const childFolder of listing.folders || []) {
-      if (this.shouldScanLocalFolder(childFolder)) {
+      if (!isExternalFilePath(childFolder) && this.shouldScanLocalFolder(childFolder)) {
         await this.scanAdapterFolder(childFolder, result, snapshot);
       }
     }
@@ -4390,6 +4400,9 @@ module.exports = class DriveBridgePlugin extends Plugin {
       if (!operation) {
         continue;
       }
+      if (isExternalFilePath(operation.path) || isExternalFilePath(operation.fromPath)) {
+        continue;
+      }
       if (operation.action === "deleteRemote") {
         const plannedRemote = operation.remoteBefore || null;
         if (!context.remote[operation.path] || !plannedRemote || !plannedRemote.id) {
@@ -5568,6 +5581,11 @@ module.exports = class DriveBridgePlugin extends Plugin {
       .filter((entry) => entry.action !== "skip" && entry.action !== "adopt")
       .slice(0, 20)
       .map((entry) => `- ${entry.action}: ${entry.path} (${entry.reason})`);
+    const externalPaths = plan.entries.filter((entry) => isExternalFilePath(entry.path));
+    if (externalPaths.length) {
+      lines.push("", `External file paths skipped for manual review: ${externalPaths.length}`,
+        ...externalPaths.slice(0, 20).map((entry) => `- ${entry.path}`));
+    }
     if (notable.length) {
       lines.push("", "First planned changes:", ...notable);
     }
@@ -7125,6 +7143,10 @@ function canonicalJsonString(value) {
     }).join(",")}}`;
   }
   return JSON.stringify(value);
+}
+
+function isExternalFilePath(path) {
+  return typeof path === "string" && /^(?:file:(?:\/|[a-z]:(?:[\\/]|$))|[a-z]:[\\/])/i.test(path);
 }
 
 function assertSafeRemoteName(name) {

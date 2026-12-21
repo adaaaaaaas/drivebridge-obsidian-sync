@@ -2,6 +2,7 @@
 
 ## Latest change
 
+- 0.5.90: Protects external file URIs and absolute drive paths from being treated as vault-relative sync paths. Existing entries are retained and reported for manual review without downloading, uploading, or deleting them.
 - 0.5.89: Follows Obsidian's interface language for Japanese and English in settings, delete review, conflict review, and common sync/error displays. Other Obsidian languages fall back to English. Raw API errors and historical log content retain their original language.
 - 0.5.88: Shows error codes, HTTP status and relevant next steps in error details. A large-delete stop offers a review action; the review displays all paths, destinations, reasons and counts of other sync actions. A review-only recheck never starts an ordinary sync when the large-delete plan has disappeared.
 - 0.5.87: Large delete protection now shows the complete deletion list during a manual Normal sync. Approve once or cancel in the dialog; no approval is saved. DriveBridge rebuilds the plan after approval and stops if it changed. Automatic/compact sync still blocks and asks for a manual Normal sync.

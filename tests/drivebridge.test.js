@@ -133,6 +133,36 @@ function pluginInstance(PluginClass, settings = {}) {
 async function run() {
   {
     const { PluginClass } = loadPlugin();
+    const plugin = pluginInstance(PluginClass, { syncDeletes: true });
+    plugin.app = { vault: {} };
+    const bad = "file:G:/outside/report.md";
+    const context = { local: {}, remote: { [bad]: { id: "remote" } }, snapshot: { [bad]: { local: { size: 1 }, remote: { id: "remote" } } } };
+    assert.strictEqual(plugin.planPath(bad, context).action, "skip", "an external URI must never become a remote deletion");
+    assert.strictEqual(plugin.planPath("G:/outside/report.md", context).action, "skip");
+    assert.notStrictEqual(plugin.planPath("notes/report.md", { local: {}, remote: {}, snapshot: {} }).reason, "external file path requires manual review; no sync or deletion");
+    plugin.localDirtyPaths = new Map([[bad, 1]]);
+    plugin.localDirtyTrusted = true;
+    plugin.app = { vault: { getAbstractFileByPath: () => { throw new Error("external path must not be read"); } } };
+    const local = await plugin.scanLocalVault(context.snapshot);
+    assert.strictEqual(local[bad], undefined);
+    let remoteLookups = 0;
+    plugin.remoteInfoById = async () => { remoteLookups++; };
+    plugin.flushOperationJournal = async () => {};
+    await plugin.reconcileRecoveryContext({ journal: { operations: { [bad]: { path: bad, action: "deleteRemote", remoteBefore: { id: "remote" } } } } }, { remote: context.remote });
+    assert.strictEqual(remoteLookups, 0, "recovery must not process an external path");
+    await assert.rejects(() => plugin.executeEntry({ path: bad, action: "download" }, {}, {}, {}, {}, {}, []), /External file path/);
+    const plan = { stats: { upload: 0, download: 0, moveRemote: 0, conflict: 0, adopt: 0, deleteLocal: 0, deleteRemote: 0, skip: 1 }, entries: [plugin.planPath(bad, context)] };
+    assert.ok(plugin.formatPlanSummary(plan, true, 1).includes("External file paths skipped for manual review"));
+    plugin.updateSyncProgress = () => {};
+    plugin.verifyCreatedUploadDuplicates = async () => {};
+    const executed = await plugin.executePlan(context, plan, "test");
+    assert.strictEqual(executed.skippedSafeCount, 1);
+    assert.strictEqual(executed.stats.error, 0);
+    assert.strictEqual(executed.nextSnapshot[bad], context.snapshot[bad], "the existing record must be retained");
+    assert.strictEqual(Object.keys(executed.remoteDeleted).length, 0);
+  }
+  {
+    const { PluginClass } = loadPlugin();
     const plugin = pluginInstance(PluginClass);
     const handlers = {};
     plugin.app = {
